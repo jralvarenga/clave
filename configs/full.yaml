@@ -1,0 +1,20 @@
+data:
+  raw_dir: data/raw/international_results
+  processed_path: data/processed/matches.parquet
+  aliases_path: data/aliases/teams.yaml
+  models_dir: data/models
+  analysis_start: "2010-01-01"
+  analysis_end: "2026-06-21"
+
+models:
+  max_goals: 6
+  time_decay_half_life_days: 1095
+  elo_k: 24
+  bayesian_draws: 500
+  bayesian_seed: 42
+
+ensemble:
+  dixon_coles: 0.40
+  xgboost: 0.30
+  bayesian: 0.20
+  elo: 0.10

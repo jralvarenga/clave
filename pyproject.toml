@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "futbol-score-model"
+version = "0.1.0"
+description = "CLI-first international football score prediction models."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy>=1.26",
+  "pandas>=2.1",
+  "pyarrow>=15",
+  "pydantic>=2.6",
+  "pyyaml>=6.0",
+  "rich>=13.7",
+  "scikit-learn>=1.4",
+  "scipy>=1.11",
+  "typer>=0.12",
+]
+
+[project.optional-dependencies]
+full = [
+  "arviz>=0.17",
+  "pymc>=5.10",
+  "xgboost>=2.0",
+]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.scripts]
+clave = "futbol_model.cli:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.hatch.build.targets.wheel]
+packages = ["futbol_model"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
