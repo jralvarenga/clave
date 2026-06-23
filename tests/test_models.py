@@ -131,3 +131,38 @@ def test_ensemble_rejects_unknown_team_names_with_suggestions() -> None:
         assert "Argentina" in str(exc)
     else:
         raise AssertionError("Expected unknown team validation to fail.")
+
+
+def test_ensemble_result_calibration_can_boost_draw_probability() -> None:
+    model = EnsembleModel(max_goals=6).fit(
+        fixture_matches(),
+        config={
+            "bayesian_draws": 30,
+            "calibration": {
+                "enabled": True,
+                "result_temperature": 1.0,
+                "home_multiplier": 1.0,
+                "draw_multiplier": 2.0,
+                "away_multiplier": 1.0,
+            },
+        },
+    )
+
+    raw = {"home_win": 0.45, "draw": 0.25, "away_win": 0.30}
+    calibrated = model._calibrate_probabilities(raw)
+
+    assert calibrated["draw"] > raw["draw"]
+    assert np.isclose(sum(calibrated.values()), 1.0)
+
+
+def test_ensemble_incremental_update_appends_only_unseen_matches() -> None:
+    matches = fixture_matches()
+    model = EnsembleModel(max_goals=6).fit(matches.head(10), config={"bayesian_draws": 20})
+    report = model.update(matches.iloc[8:12], config={"bayesian_draws": 20})
+
+    assert report["updated"] is True
+    assert report["previous_matches"] == 10
+    assert report["new_matches"] == 2
+    assert report["skipped_existing_matches"] == 2
+    assert len(model.training_matches) == 12
+    assert model.analysis_window["end"] == str(matches.iloc[11]["date"])

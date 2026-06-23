@@ -13,6 +13,13 @@ models:
   bayesian_draws: 500
   bayesian_seed: 42
 
+calibration:
+  enabled: true
+  result_temperature: 1.40
+  home_multiplier: 0.95
+  draw_multiplier: 1.60
+  away_multiplier: 0.85
+
 ensemble:
   dixon_coles: 0.40
   xgboost: 0.30

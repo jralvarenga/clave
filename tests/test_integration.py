@@ -173,3 +173,67 @@ ensemble:
     assert "1X2 Probabilities" in html
     assert "Total xG" in html
     assert "Outcome Score Scenarios" in html
+
+
+def test_cli_train_through_then_learn_appends_new_matches(tmp_path) -> None:
+    matches_path = tmp_path / "matches.parquet"
+    models_dir = tmp_path / "models"
+    config_path = tmp_path / "config.yaml"
+    write_matches(fixture_matches(), matches_path)
+    config_path.write_text(
+        f"""
+data:
+  processed_path: {matches_path}
+  models_dir: {models_dir}
+models:
+  max_goals: 6
+  bayesian_draws: 20
+ensemble:
+  dixon_coles: 0.4
+  xgboost: 0.0
+  bayesian: 0.5
+  elo: 0.1
+""",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    train_result = runner.invoke(
+        app,
+        ["train", "--config", str(config_path), "--through", "2018-06-01"],
+    )
+    assert train_result.exit_code == 0, train_result.output
+    train_payload = json.loads(train_result.output)
+    assert train_payload["analysis_end"] == "2018-06-01"
+
+    learn_result = runner.invoke(
+        app,
+        [
+            "learn",
+            "--start",
+            "2018-07-01",
+            "--end",
+            "2018-08-01",
+            "--config",
+            str(config_path),
+        ],
+    )
+    assert learn_result.exit_code == 0, learn_result.output
+    learn_payload = json.loads(learn_result.output)["learn_metrics"]
+    assert learn_payload["previous_matches"] == 6
+    assert learn_payload["new_matches"] == 2
+    assert learn_payload["total_matches"] == 8
+
+
+def test_cli_learn_feedback_missing_file_is_helpful() -> None:
+    result = CliRunner().invoke(
+        app,
+        [
+            "learn-feedback",
+            "--feedback",
+            "data/reports/does-not-exist.json",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "Feedback file not found" in result.output

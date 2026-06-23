@@ -37,6 +37,65 @@ def model_path(models_dir: Path) -> Path:
     return models_dir / "ensemble.pkl"
 
 
+def fit_config(cfg) -> dict[str, object]:
+    return {
+        **cfg.models.model_dump(),
+        "calibration": cfg.calibration.model_dump(),
+        "models_dir": cfg.data.models_dir,
+    }
+
+
+def completed_matches_between(
+    matches: pd.DataFrame,
+    start: str | None = None,
+    end: str | None = None,
+    tournament: str | None = None,
+) -> pd.DataFrame:
+    selected = matches.copy()
+    if start:
+        selected = selected[selected["date"] >= pd.to_datetime(start).date()]
+    if end:
+        selected = selected[selected["date"] <= pd.to_datetime(end).date()]
+    if tournament:
+        selected = selected[selected["tournament"] == tournament]
+    return selected[
+        selected["home_score"].notna()
+        & selected["away_score"].notna()
+    ].sort_values(["date", "home_team", "away_team"])
+
+
+def ensure_model_training_history(model: EnsembleModel, matches: pd.DataFrame) -> None:
+    existing = getattr(model, "training_matches", pd.DataFrame())
+    if existing is not None and not existing.empty:
+        return
+    analysis_end = getattr(model, "analysis_window", {}).get("end")
+    if analysis_end:
+        cutoff = pd.to_datetime(analysis_end).date()
+        model.training_matches = matches[matches["date"] <= cutoff].copy()
+    else:
+        model.training_matches = matches.iloc[0:0].copy()
+
+
+def match_rows_from_feedback(matches: pd.DataFrame, feedback_path: Path) -> pd.DataFrame:
+    payload = json.loads(feedback_path.read_text(encoding="utf-8"))
+    holdout = payload.get("holdout_metrics", payload)
+    wanted = {
+        (str(row["date"]), str(row["home_team"]), str(row["away_team"]))
+        for row in holdout.get("matches", [])
+    }
+    if not wanted:
+        return matches.iloc[0:0].copy()
+    keys = (
+        matches["date"].astype(str)
+        + "|"
+        + matches["home_team"].astype(str)
+        + "|"
+        + matches["away_team"].astype(str)
+    )
+    wanted_keys = {f"{date}|{home}|{away}" for date, home, away in wanted}
+    return matches[keys.isin(wanted_keys)].sort_values(["date", "home_team", "away_team"])
+
+
 def parse_bool(value: bool | str) -> bool:
     if isinstance(value, bool):
         return value
@@ -97,22 +156,31 @@ def clean(
 @app.command()
 def train(
     config: Annotated[Path, typer.Option(help="YAML config path.")] = Path("configs/full.yaml"),
+    through: Annotated[
+        str | None,
+        typer.Option(help="Optional last date allowed in training data, YYYY-MM-DD."),
+    ] = None,
 ) -> None:
     cfg = load_config(config)
     matches = read_matches(cfg.data.processed_path)
+    if through:
+        matches = matches[matches["date"] <= pd.to_datetime(through).date()]
     weights = cfg.ensemble.normalized()
     model = EnsembleModel(weights=weights, max_goals=cfg.models.max_goals)
     model.fit(
         matches,
-        config={
-            **cfg.models.model_dump(),
-            "models_dir": cfg.data.models_dir,
-        },
+        config=fit_config(cfg),
     )
     cfg.data.models_dir.mkdir(parents=True, exist_ok=True)
     with model_path(cfg.data.models_dir).open("wb") as fh:
         pickle.dump(model, fh)
-    json_print({"model": str(model_path(cfg.data.models_dir)), "matches": int(len(matches))})
+    json_print(
+        {
+            "model": str(model_path(cfg.data.models_dir)),
+            "matches": int(len(matches)),
+            "analysis_end": str(matches["date"].max()) if len(matches) else None,
+        }
+    )
 
 
 @app.command()
@@ -173,10 +241,7 @@ def backtest(
     train_matches = matches[matches["date"] < start_date]
     test_matches = matches[(matches["date"] >= start_date) & (matches["date"] <= end_date)]
 
-    model_config = {
-        **cfg.models.model_dump(),
-        "models_dir": cfg.data.models_dir,
-    }
+    model_config = fit_config(cfg)
     dc_model = DixonColesModel(max_goals=cfg.models.max_goals).fit(train_matches, config=model_config)
     models = {
         "poisson": BaselinePoissonModel(max_goals=cfg.models.max_goals).fit(
@@ -250,14 +315,57 @@ def world_cup_holdout_command(
         matches,
         cutoff=cutoff,
         tournament=tournament,
-        config={
-            **cfg.models.model_dump(),
-            "models_dir": cfg.data.models_dir,
-        },
+        config=fit_config(cfg),
     )
     if report:
         holdout_report["report_path"] = str(write_holdout_report(holdout_report, report_path))
     json_print({"holdout_metrics": holdout_report})
+
+
+@app.command()
+def learn(
+    start: Annotated[str | None, typer.Option(help="First completed match date to learn.")] = None,
+    end: Annotated[str | None, typer.Option(help="Last completed match date to learn.")] = None,
+    tournament: Annotated[str | None, typer.Option(help="Optional tournament filter.")] = None,
+    config: Annotated[Path, typer.Option(help="YAML config path.")] = Path("configs/full.yaml"),
+) -> None:
+    cfg = load_config(config)
+    matches = read_matches(cfg.data.processed_path)
+    new_matches = completed_matches_between(matches, start=start, end=end, tournament=tournament)
+    with model_path(cfg.data.models_dir).open("rb") as fh:
+        model: EnsembleModel = pickle.load(fh)
+    ensure_model_training_history(model, matches)
+    update_report = model.update(new_matches, config=fit_config(cfg))
+    with model_path(cfg.data.models_dir).open("wb") as fh:
+        pickle.dump(model, fh)
+    json_print({"learn_metrics": update_report})
+
+
+@app.command("learn-feedback")
+def learn_feedback(
+    feedback: Annotated[Path, typer.Option(help="Holdout JSON feedback file.")],
+    config: Annotated[Path, typer.Option(help="YAML config path.")] = Path("configs/full.yaml"),
+) -> None:
+    if not feedback.exists():
+        existing = sorted(Path("data/reports").glob("world_cup_holdout_*.json"))
+        hint = (
+            " Existing feedback files: "
+            + ", ".join(str(path) for path in existing)
+            if existing
+            else " Generate one with: clave world-cup-holdout --cutoff YYYY-MM-DD > data/reports/world_cup_holdout_YYYY-MM-DD.json"
+        )
+        raise typer.BadParameter(f"Feedback file not found: {feedback}.{hint}")
+    cfg = load_config(config)
+    matches = read_matches(cfg.data.processed_path)
+    new_matches = match_rows_from_feedback(matches, feedback)
+    with model_path(cfg.data.models_dir).open("rb") as fh:
+        model: EnsembleModel = pickle.load(fh)
+    ensure_model_training_history(model, matches)
+    update_report = model.update(new_matches, config=fit_config(cfg))
+    update_report["feedback"] = str(feedback)
+    with model_path(cfg.data.models_dir).open("wb") as fh:
+        pickle.dump(model, fh)
+    json_print({"learn_metrics": update_report})
 
 
 @app.command()
@@ -346,10 +454,7 @@ def pipeline(
     model = EnsembleModel(weights=cfg.ensemble.normalized(), max_goals=cfg.models.max_goals)
     model.fit(
         matches,
-        config={
-            **cfg.models.model_dump(),
-            "models_dir": cfg.data.models_dir,
-        },
+        config=fit_config(cfg),
     )
     cfg.data.models_dir.mkdir(parents=True, exist_ok=True)
     with model_path(cfg.data.models_dir).open("wb") as fh:

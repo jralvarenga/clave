@@ -24,6 +24,14 @@ class ModelsConfig(BaseModel):
     bayesian_seed: int = 42
 
 
+class CalibrationConfig(BaseModel):
+    enabled: bool = True
+    result_temperature: float = 1.40
+    home_multiplier: float = 0.95
+    draw_multiplier: float = 1.60
+    away_multiplier: float = 0.85
+
+
 class EnsembleWeights(BaseModel):
     dixon_coles: float = 0.40
     xgboost: float = 0.30
@@ -45,6 +53,7 @@ class EnsembleWeights(BaseModel):
 class AppConfig(BaseModel):
     data: DataConfig = Field(default_factory=DataConfig)
     models: ModelsConfig = Field(default_factory=ModelsConfig)
+    calibration: CalibrationConfig = Field(default_factory=CalibrationConfig)
     ensemble: EnsembleWeights = Field(default_factory=EnsembleWeights)
 
 

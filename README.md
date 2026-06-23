@@ -31,3 +31,23 @@ clave predict --home Spain --away "San Marino" --date 2026-07-19 --neutral true
 
 Unknown names fail with suggestions instead of returning a generic average-team
 prediction.
+
+## Incremental Learning
+
+To train to a cutoff, evaluate later matches, and then learn from those results
+without discarding the saved model history:
+
+```bash
+clave train --config configs/full.yaml --through 2026-06-11
+clave world-cup-holdout --cutoff 2026-06-11 > data/reports/world_cup_holdout_2026-06-11.json
+clave learn-feedback --feedback data/reports/world_cup_holdout_2026-06-11.json
+```
+
+For ordinary newly ingested matches:
+
+```bash
+clave learn --start 2026-06-22 --end 2026-06-27 --tournament "FIFA World Cup"
+```
+
+The model stores its accumulated `training_matches`, appends only unseen
+completed matches, skips duplicates, and records each update in `update_history`.
